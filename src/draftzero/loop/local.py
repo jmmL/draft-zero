@@ -57,21 +57,45 @@ def role_commands(config: str, store: str, work_dir: Path, machine: str, actors:
     return cmds
 
 
-def descendants(pid: int) -> list[int]:
-    """Every process below pid (Linux /proc; empty elsewhere): gorge runs in its own session, so killing a role's
-    process group alone would leave it running."""
+def _proc_children() -> dict[int, list[int]] | None:
+    """ppid -> child pids from Linux /proc; None where there is no /proc (macOS)."""
     children: dict[int, list[int]] = {}
     try:
-        for d in os.listdir("/proc"):
-            if d.isdigit():
-                try:
-                    with open(f"/proc/{d}/stat") as f:
-                        ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-                    children.setdefault(ppid, []).append(int(d))
-                except (OSError, IndexError, ValueError):
-                    pass
+        names = os.listdir("/proc")
     except OSError:
-        return []
+        return None
+    for d in names:
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                children.setdefault(ppid, []).append(int(d))
+            except (OSError, IndexError, ValueError):
+                pass
+    return children
+
+
+def _ps_children() -> dict[int, list[int]]:
+    """ppid -> child pids from `ps` (POSIX; macOS and the BSDs); empty if ps fails."""
+    children: dict[int, list[int]] = {}
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True,
+                             timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return children
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    return children
+
+
+def descendants(pid: int) -> list[int]:
+    """Every process below pid (Linux /proc, else `ps`): gorge runs in its own session, so killing a role's
+    process group alone would leave it running."""
+    children = _proc_children()
+    if children is None:
+        children = _ps_children()
     out, todo = [], [pid]
     while todo:
         for c in children.get(todo.pop(), []):

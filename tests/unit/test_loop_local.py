@@ -76,6 +76,26 @@ def test_stops_the_others_when_the_controller_finishes(tmp_path):
     assert not _alive(gc), "a role's child process outlived local mode"
 
 
+@pytest.mark.parametrize("source", ["auto", "ps"])
+def test_descendants_finds_a_grandchild_in_its_own_session(monkeypatch, source):
+    """Without /proc (macOS) descendants() falls back to ps; an empty answer there left gorge running after `dz run`."""
+    if source == "ps":
+        monkeypatch.setattr(local, "_proc_children", lambda: None)
+    code = ("import subprocess, sys, time; p = subprocess.Popen(['sleep', '30'], start_new_session=True); "
+            "print(p.pid, flush=True); time.sleep(30)")
+    child = subprocess.Popen([PY, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        grandchild = int(child.stdout.readline())
+        assert grandchild in local.descendants(child.pid)
+    finally:
+        for pid in (grandchild, child.pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, UnboundLocalError):
+                pass
+        child.wait(timeout=10)
+
+
 def test_a_failed_role_fails_the_run_and_the_time_limit(tmp_path):
     cmds = {"controller": [PY, "-c", "import time; time.sleep(120)"],
             "learner": [PY, "-c", "raise SystemExit(3)"]}

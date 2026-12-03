@@ -3,7 +3,8 @@
 `python -m draftzero.loop.cli local --config configs/smoke.yml` with one actor, against a fresh folder store, with a
 plan change queued before the start. It must stop by itself (the smoke config's budget) inside --max-hours, having
 published version 0 and at least one trained version, ingested real shards, evaluated, and applied the change.
-Skips when dzgorge isn't built (engine/gorge/build.sh) or the deck data isn't linked under data/gorge.
+The engine is DZ_GORGE_ROOT when set (as in tests/engine), else the config's engine.root. Skips when dzgorge isn't
+built there (engine/gorge/build.sh) or the deck data isn't linked under data/gorge.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ pytestmark = pytest.mark.smoke
 REPO = Path(__file__).resolve().parents[2]
 CONFIG = REPO / "configs" / "smoke.yml"
 DZGORGE = Path("/work/gorge-fork/bin/dzgorge")
+GORGE_ROOT = os.environ.get("DZ_GORGE_ROOT")             # as in tests/engine: a gorge build outside /work/gorge-fork
 MAX_HOURS = 0.16                                         # 9.6 minutes, then local mode stops the run itself
 
 
@@ -34,7 +36,9 @@ def _skip_reason() -> str | None:
             return f"{mod} is not importable ({e})"
     from draftzero import config
     cfg = config.load(CONFIG)
-    root = Path(cfg.engine.root)
+    root = Path(GORGE_ROOT or cfg.engine.root)
+    if GORGE_ROOT and not (root / "bin" / "dzgorge").exists():
+        return f"no dzgorge at {root}/bin (DZ_GORGE_ROOT; run engine/gorge/build.sh)"
     if not (root / "bin" / "dzgorge").exists() and not DZGORGE.exists():
         return f"no dzgorge at {root}/bin (run engine/gorge/build.sh)"
     for p in (cfg.data.decks, cfg.data.pool):
@@ -52,11 +56,15 @@ def test_local_loop_smoke(tmp_path):
     if why:
         pytest.skip(why)
     store, work = tmp_path / "store", tmp_path / "work"
+    cfg_path = CONFIG
+    if GORGE_ROOT:
+        cfg_path = tmp_path / "smoke.yml"
+        cfg_path.write_text(f"extends: {json.dumps(str(CONFIG))}\nengine: {{root: {json.dumps(GORGE_ROOT)}}}\n")
     env = dict(os.environ, PYTHONPATH=str(REPO / "src"), PYTHONUNBUFFERED="1")
     cli = [sys.executable, "-m", "draftzero.loop.cli"]
     subprocess.run(cli + ["plan", str(store), "set", "learner.lr=2e-4", "--by", "smoke", "--before-start"], cwd=REPO,
                    env=env, check=True, timeout=60)
-    p = subprocess.run(cli + ["local", "--config", str(CONFIG), "--store", str(store), "--work-dir", str(work),
+    p = subprocess.run(cli + ["local", "--config", str(cfg_path), "--store", str(store), "--work-dir", str(work),
                               "--actors", "1", "--max-hours", str(MAX_HOURS), "--poll", "5"],
                        cwd=REPO, env=env, capture_output=True, text=True, timeout=MAX_HOURS * 3600 + 120)
     logs = "\n\n".join(f"== {f.name}\n{_tail(f)}" for f in sorted((work / "logs").glob("*.log")))
